@@ -1,4 +1,5 @@
 streamlit
+streamlit-searchbox
 yfinance
 pandas
 numpy
