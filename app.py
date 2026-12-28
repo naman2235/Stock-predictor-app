@@ -1,4 +1,5 @@
 import streamlit as st
+from streamlit_searchbox import st_searchbox
 import yfinance as yf
 import numpy as np
 from sklearn.preprocessing import MinMaxScaler
@@ -55,38 +56,6 @@ st.markdown("""
         text-align: center;
         color: rgba(248, 250, 252, 0.65);
         margin-bottom: 1.3rem;
-    }
-
-    .stTextInput input {
-        background: rgba(255, 255, 255, 0.09) !important;
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
-        border: 1px solid rgba(255, 255, 255, 0.22) !important;
-        border-radius: 16px !important;
-        color: #ffffff !important;
-        font-size: 1rem !important;
-        font-weight: 600 !important;
-        padding: 0.78rem 1rem !important;
-        text-align: center;
-        letter-spacing: 0.06em;
-    }
-
-    .stTextInput label, .stRadio label {
-        color: rgba(248, 250, 252, 0.75) !important;
-        font-size: 0.85rem !important;
-    }
-
-    /* Glass Radio Pills for Exchange Selector */
-    div[role="radiogroup"] {
-        display: flex;
-        justify-content: center;
-        gap: 10px;
-    }
-    div[role="radiogroup"] label {
-        background: rgba(255, 255, 255, 0.08);
-        border: 1px solid rgba(255, 255, 255, 0.18);
-        border-radius: 999px;
-        padding: 0.35rem 1.2rem;
     }
 
     .stButton > button {
@@ -152,107 +121,115 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# Helper: Resolve NSE/BSE symbol automatically
-def resolve_stock_data(raw_input: str, preferred_exchange: str):
-    cleaned = raw_input.upper().strip()
-    if cleaned.endswith((".NS", ".BO")):
-        candidates = [cleaned]
-    elif cleaned.isdigit():
-        # Numeric BSE scrip codes (e.g., 500325, 544953)
-        candidates = [f"{cleaned}.BO"]
-    elif preferred_exchange == "BSE":
-        candidates = [f"{cleaned}.BO", f"{cleaned}.NS"]
-    else:
-        candidates = [f"{cleaned}.NS", f"{cleaned}.BO"]
-
-    for sym in candidates:
-        df = yf.download(sym, period="3y", progress=False)
-        if not df.empty and len(df) >= 20:
-            return sym, df
-    return candidates[0], None
+# Live autocomplete function for NSE & BSE stocks
+def search_indian_stocks(searchterm: str):
+    if not searchterm or len(searchterm.strip()) < 2:
+        return []
+    try:
+        results = yf.Search(searchterm.strip(), max_results=12)
+        suggestions = []
+        seen = set()
+        for q in getattr(results, "quotes", []):
+            sym = q.get("symbol", "")
+            if sym.endswith((".NS", ".BO")) and sym not in seen:
+                seen.add(sym)
+                name = q.get("shortname") or q.get("longname") or sym
+                exch = "NSE" if sym.endswith(".NS") else "BSE"
+                label = f"{name} ({sym}) · {exch}"
+                suggestions.append((label, sym))
+        # Also allow direct numeric BSE scrip codes
+        if searchterm.strip().isdigit() and f"{searchterm.strip()}.BO" not in seen:
+            code_sym = f"{searchterm.strip()}.BO"
+            suggestions.insert(0, (f"BSE Code {searchterm.strip()} ({code_sym})", code_sym))
+        return suggestions
+    except Exception:
+        return []
 
 # Header
 st.markdown('<div class="app-title">📈 NSE & BSE Stock AI</div>', unsafe_allow_html=True)
-st.markdown('<div class="app-subtitle">Search any Indian listed stock or BSE code</div>', unsafe_allow_html=True)
+st.markdown('<div class="app-subtitle">Type a company name or symbol for live suggestions</div>', unsafe_allow_html=True)
 
-exchange = st.radio("Exchange", ["NSE", "BSE"], horizontal=True, label_visibility="collapsed")
-ticker_input = st.text_input(
-    "Stock Symbol or BSE Code",
-    value="RELIANCE",
-    placeholder="e.g. TCS, TATAMOTORS, MONEYVIEW, 500325"
+# Live Autocomplete Search Box
+selected_symbol = st_searchbox(
+    search_indian_stocks,
+    placeholder="Search e.g. Reliance, Tata, HDFC, Moneyview...",
+    key="stock_searchbox",
+    edit_after_submit="option",
+    clear_on_submit=False,
 )
+
 predict_clicked = st.button("Predict Next Close")
 
 if predict_clicked:
-    with st.spinner(f"Fetching {ticker_input.upper()} data..."):
-        symbol, df = resolve_stock_data(ticker_input, exchange)
+    if not selected_symbol:
+        st.warning("Pick a stock from the suggestions dropdown first.")
+    else:
+        with st.spinner(f"Analyzing {selected_symbol}..."):
+            df = yf.download(selected_symbol, period="3y", progress=False)
 
-        if df is None:
-            st.error(
-                f"Couldn't find data for '{ticker_input.upper()}'. "
-                "Try the exact NSE symbol (e.g., RELIANCE) or BSE numeric code (e.g., 500325)."
-            )
-        else:
-            df = df[["Close", "Volume"]].dropna()
-            df["MA20"] = df["Close"].rolling(20).mean()
-            df["MA50"] = df["Close"].rolling(50).mean()
-            df = df.dropna()
+            if df is None or df.empty or len(df) < 20:
+                st.error(f"Not enough trading history found for {selected_symbol}.")
+            else:
+                df = df[["Close", "Volume"]].dropna()
+                df["MA20"] = df["Close"].rolling(20).mean()
+                df["MA50"] = df["Close"].rolling(50).mean()
+                df = df.dropna()
 
-            if len(df) < 80:
-                st.warning(
-                    f"{symbol} is recently listed ({len(df)} usable trading days). "
-                    "LSTM predictions usually need more history to be meaningful."
-                )
+                if len(df) < 80:
+                    st.warning(
+                        f"{selected_symbol} is recently listed ({len(df)} usable trading days). "
+                        "Predictions typically need more history to be reliable."
+                    )
 
-            lookback = min(60, max(10, len(df) // 3))
-            data = df.values
-            scaler = MinMaxScaler()
-            scaled = scaler.fit_transform(data)
+                lookback = min(60, max(10, len(df) // 3))
+                data = df.values
+                scaler = MinMaxScaler()
+                scaled = scaler.fit_transform(data)
 
-            X, y = [], []
-            for i in range(lookback, len(scaled)):
-                X.append(scaled[i - lookback:i])
-                y.append(scaled[i, 0])
-            X, y = np.array(X), np.array(y)
+                X, y = [], []
+                for i in range(lookback, len(scaled)):
+                    X.append(scaled[i - lookback:i])
+                    y.append(scaled[i, 0])
+                X, y = np.array(X), np.array(y)
 
-            model = Sequential([
-                LSTM(32, return_sequences=True, input_shape=(X.shape[1], X.shape[2])),
-                Dropout(0.2),
-                LSTM(32, return_sequences=False),
-                Dense(1),
-            ])
-            model.compile(optimizer="adam", loss="mse")
-            model.fit(X, y, epochs=8, batch_size=32, verbose=0)
+                model = Sequential([
+                    LSTM(32, return_sequences=True, input_shape=(X.shape[1], X.shape[2])),
+                    Dropout(0.2),
+                    LSTM(32, return_sequences=False),
+                    Dense(1),
+                ])
+                model.compile(optimizer="adam", loss="mse")
+                model.fit(X, y, epochs=8, batch_size=32, verbose=0)
 
-            last_seq = scaled[-lookback:].reshape(1, lookback, data.shape[1])
-            pred_scaled = model.predict(last_seq, verbose=0)[0][0]
+                last_seq = scaled[-lookback:].reshape(1, lookback, data.shape[1])
+                pred_scaled = model.predict(last_seq, verbose=0)[0][0]
 
-            dummy = np.zeros((1, data.shape[1]))
-            dummy[0, 0] = pred_scaled
-            predicted = float(scaler.inverse_transform(dummy)[0, 0])
-            last_close = float(df["Close"].iloc[-1].item())
-            change_pct = ((predicted - last_close) / last_close) * 100
+                dummy = np.zeros((1, data.shape[1]))
+                dummy[0, 0] = pred_scaled
+                predicted = float(scaler.inverse_transform(dummy)[0, 0])
+                last_close = float(df["Close"].iloc[-1].item())
+                change_pct = ((predicted - last_close) / last_close) * 100
 
-            is_bullish = change_pct >= 0
-            pill_class = "bullish" if is_bullish else "bearish"
-            signal_text = f"▲ BULLISH ({change_pct:+.2f}%)" if is_bullish else f"▼ BEARISH ({change_pct:+.2f}%)"
+                is_bullish = change_pct >= 0
+                pill_class = "bullish" if is_bullish else "bearish"
+                signal_text = f"▲ BULLISH ({change_pct:+.2f}%)" if is_bullish else f"▼ BEARISH ({change_pct:+.2f}%)"
 
-            st.markdown(f"""
-            <div class="glass-card" style="text-align: center;">
-                <div style="font-size: 1.05rem; font-weight: 600; color: rgba(255,255,255,0.88);">{symbol}</div>
-                <div class="metric-row">
-                    <div class="metric-box">
-                        <div class="metric-label">Last Close</div>
-                        <div class="metric-value">₹{last_close:.2f}</div>
+                st.markdown(f"""
+                <div class="glass-card" style="text-align: center;">
+                    <div style="font-size: 1.05rem; font-weight: 600; color: rgba(255,255,255,0.88);">{selected_symbol}</div>
+                    <div class="metric-row">
+                        <div class="metric-box">
+                            <div class="metric-label">Last Close</div>
+                            <div class="metric-value">₹{last_close:.2f}</div>
+                        </div>
+                        <div class="metric-box">
+                            <div class="metric-label">Predicted</div>
+                            <div class="metric-value">₹{predicted:.2f}</div>
+                        </div>
                     </div>
-                    <div class="metric-box">
-                        <div class="metric-label">Predicted</div>
-                        <div class="metric-value">₹{predicted:.2f}</div>
-                    </div>
+                    <div class="signal-pill {pill_class}">{signal_text}</div>
                 </div>
-                <div class="signal-pill {pill_class}">{signal_text}</div>
-            </div>
-            """, unsafe_allow_html=True)
+                """, unsafe_allow_html=True)
 
-            st.caption("Last 30 trading days")
-            st.line_chart(df["Close"].tail(30), color="#38bdf8")
+                st.caption("Last 30 trading days")
+                st.line_chart(df["Close"].tail(30), color="#38bdf8")
