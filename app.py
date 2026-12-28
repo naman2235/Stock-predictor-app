@@ -2,6 +2,7 @@ import streamlit as st
 from streamlit_searchbox import st_searchbox
 import yfinance as yf
 import numpy as np
+import pandas as pd
 from sklearn.preprocessing import MinMaxScaler
 from tensorflow.keras.models import Sequential
 from tensorflow.keras.layers import LSTM, Dense, Dropout
@@ -95,7 +96,7 @@ st.markdown("""
         letter-spacing: 0.06em;
     }
     .metric-value {
-        font-size: 1.32rem;
+        font-size: 1.3rem;
         font-weight: 700;
         margin-top: 0.25rem;
         color: #ffffff;
@@ -137,7 +138,6 @@ def search_indian_stocks(searchterm: str):
                 exch = "NSE" if sym.endswith(".NS") else "BSE"
                 label = f"{name} ({sym}) · {exch}"
                 suggestions.append((label, sym))
-        # Also allow direct numeric BSE scrip codes
         if searchterm.strip().isdigit() and f"{searchterm.strip()}.BO" not in seen:
             code_sym = f"{searchterm.strip()}.BO"
             suggestions.insert(0, (f"BSE Code {searchterm.strip()} ({code_sym})", code_sym))
@@ -147,7 +147,7 @@ def search_indian_stocks(searchterm: str):
 
 # Header
 st.markdown('<div class="app-title">📈 NSE & BSE Stock AI</div>', unsafe_allow_html=True)
-st.markdown('<div class="app-subtitle">Type a company name or symbol for live suggestions</div>', unsafe_allow_html=True)
+st.markdown('<div class="app-subtitle">Search any Indian stock for future LSTM forecasts</div>', unsafe_allow_html=True)
 
 # Live Autocomplete Search Box
 selected_symbol = st_searchbox(
@@ -158,61 +158,78 @@ selected_symbol = st_searchbox(
     clear_on_submit=False,
 )
 
-predict_clicked = st.button("Predict Next Close")
+# Choose how many future trading days to forecast
+forecast_days = st.slider("Future trading days to predict", min_value=5, max_value=30, value=14)
+
+predict_clicked = st.button("Predict Future Prices")
 
 if predict_clicked:
     if not selected_symbol:
         st.warning("Pick a stock from the suggestions dropdown first.")
     else:
-        with st.spinner(f"Analyzing {selected_symbol}..."):
+        with st.spinner(f"Training LSTM & forecasting next {forecast_days} trading days for {selected_symbol}..."):
             df = yf.download(selected_symbol, period="3y", progress=False)
 
-            if df is None or df.empty or len(df) < 20:
+            if df is None or df.empty or len(df) < 30:
                 st.error(f"Not enough trading history found for {selected_symbol}.")
             else:
-                df = df[["Close", "Volume"]].dropna()
-                df["MA20"] = df["Close"].rolling(20).mean()
-                df["MA50"] = df["Close"].rolling(50).mean()
-                df = df.dropna()
+                close_series = df["Close"].dropna()
+                if isinstance(close_series, pd.DataFrame):
+                    close_series = close_series.iloc[:, 0]
 
-                if len(df) < 80:
+                if len(close_series) < 80:
                     st.warning(
-                        f"{selected_symbol} is recently listed ({len(df)} usable trading days). "
-                        "Predictions typically need more history to be reliable."
+                        f"{selected_symbol} is recently listed ({len(close_series)} trading days). "
+                        "Multi-day forecasts generally need more history to be stable."
                     )
 
-                lookback = min(60, max(10, len(df) // 3))
-                data = df.values
+                lookback = min(60, max(10, len(close_series) // 3))
+                raw_prices = close_series.values.reshape(-1, 1)
+
                 scaler = MinMaxScaler()
-                scaled = scaler.fit_transform(data)
+                scaled = scaler.fit_transform(raw_prices)
 
                 X, y = [], []
                 for i in range(lookback, len(scaled)):
-                    X.append(scaled[i - lookback:i])
+                    X.append(scaled[i - lookback:i, 0])
                     y.append(scaled[i, 0])
                 X, y = np.array(X), np.array(y)
+                X = X.reshape((X.shape[0], X.shape[1], 1))
 
                 model = Sequential([
-                    LSTM(32, return_sequences=True, input_shape=(X.shape[1], X.shape[2])),
+                    LSTM(32, return_sequences=True, input_shape=(X.shape[1], 1)),
                     Dropout(0.2),
                     LSTM(32, return_sequences=False),
                     Dense(1),
                 ])
                 model.compile(optimizer="adam", loss="mse")
-                model.fit(X, y, epochs=8, batch_size=32, verbose=0)
+                model.fit(X, y, epochs=10, batch_size=32, verbose=0)
 
-                last_seq = scaled[-lookback:].reshape(1, lookback, data.shape[1])
-                pred_scaled = model.predict(last_seq, verbose=0)[0][0]
+                # Iterative future forecasting loop
+                current_seq = scaled[-lookback:].reshape(1, lookback, 1)
+                future_scaled = []
+                for _ in range(forecast_days):
+                    next_val = model.predict(current_seq, verbose=0)[0, 0]
+                    future_scaled.append(next_val)
+                    current_seq = np.append(current_seq[:, 1:, :], [[[next_val]]], axis=1)
 
-                dummy = np.zeros((1, data.shape[1]))
-                dummy[0, 0] = pred_scaled
-                predicted = float(scaler.inverse_transform(dummy)[0, 0])
-                last_close = float(df["Close"].iloc[-1].item())
-                change_pct = ((predicted - last_close) / last_close) * 100
+                future_prices = scaler.inverse_transform(np.array(future_scaled).reshape(-1, 1)).flatten()
+
+                # Build future business-day dates (skips weekends)
+                last_date = close_series.index[-1]
+                future_dates = pd.bdate_range(start=last_date + pd.Timedelta(days=1), periods=forecast_days)
+
+                last_close = float(close_series.iloc[-1])
+                final_pred = float(future_prices[-1])
+                change_pct = ((final_pred - last_close) / last_close) * 100
 
                 is_bullish = change_pct >= 0
                 pill_class = "bullish" if is_bullish else "bearish"
-                signal_text = f"▲ BULLISH ({change_pct:+.2f}%)" if is_bullish else f"▼ BEARISH ({change_pct:+.2f}%)"
+                signal_text = (
+                    f"▲ BULLISH ({change_pct:+.2f}% in {forecast_days}d)"
+                    if is_bullish
+                    else f"▼ BEARISH ({change_pct:+.2f}% in {forecast_days}d)"
+                )
 
                 st.markdown(f"""
                 <div class="glass-card" style="text-align: center;">
@@ -223,13 +240,31 @@ if predict_clicked:
                             <div class="metric-value">₹{last_close:.2f}</div>
                         </div>
                         <div class="metric-box">
-                            <div class="metric-label">Predicted</div>
-                            <div class="metric-value">₹{predicted:.2f}</div>
+                            <div class="metric-label">Day +{forecast_days} Target</div>
+                            <div class="metric-value">₹{final_pred:.2f}</div>
                         </div>
                     </div>
                     <div class="signal-pill {pill_class}">{signal_text}</div>
                 </div>
                 """, unsafe_allow_html=True)
 
-                st.caption("Last 30 trading days")
-                st.line_chart(df["Close"].tail(30), color="#38bdf8")
+                # Combine historical + future series for the chart
+                hist_tail = close_series.tail(30)
+                hist_df = pd.DataFrame({"Actual": hist_tail.values}, index=hist_tail.index)
+                fut_df = pd.DataFrame(
+                    {"Forecast": np.insert(future_prices, 0, last_close)},
+                    index=pd.Index([last_date]).append(future_dates),
+                )
+                combined_df = pd.concat([hist_df, fut_df])
+
+                st.caption(f"Last 30 trading days + next {forecast_days} predicted trading days")
+                st.line_chart(combined_df, color=["#38bdf8", "#a855f7"])
+
+                # Table of exact predicted dates and prices
+                with st.expander("View day-by-day future forecast table"):
+                    forecast_table = pd.DataFrame({
+                        "Date": future_dates.strftime("%d %b %Y"),
+                        "Predicted Price (₹)": [round(float(p), 2) for p in future_prices],
+                        "Change vs Today (%)": [f"{((p - last_close) / last_close) * 100:+.2f}%" for p in future_prices],
+                    })
+                    st.dataframe(forecast_table, use_container_width=True, hide_index=True)
