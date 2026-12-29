@@ -1,8 +1,7 @@
-streamlit
-yfinance
+streamlit==1.69.0
+yfinance==1.9.0
 streamlit-searchbox
 pandas
 numpy
 scikit-learn
-tensorflow-cpu
 plotly
