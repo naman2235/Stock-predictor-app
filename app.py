@@ -5,17 +5,15 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import timedelta
-from sklearn.preprocessing import MinMaxScaler
+from sklearn.linear_model import Ridge
+from sklearn.preprocessing import StandardScaler
 from streamlit_searchbox import st_searchbox
-import tensorflow as tf
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import LSTM, Dense, Dropout
 
 # --------------------------------------------------
-# PAGE CONFIG & LIQUID GLASS UI STYLING
+# PAGE CONFIG & LIQUID GLASS UI
 # --------------------------------------------------
 st.set_page_config(
-    page_title="AuraStock • NSE/BSE AI Predictor",
+    page_title="AuraStock • NSE/BSE Liquid Glass Predictor",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -24,46 +22,55 @@ st.set_page_config(
 st.markdown("""
 <style>
     .stApp {
-        background: radial-gradient(circle at 15% 15%, #112240 0%, #0a101d 45%, #050811 100%);
+        background:
+            radial-gradient(circle at 12% 18%, rgba(56, 189, 248, 0.16), transparent 38%),
+            radial-gradient(circle at 88% 12%, rgba(52, 211, 153, 0.14), transparent 35%),
+            radial-gradient(circle at 50% 90%, rgba(167, 139, 250, 0.12), transparent 40%),
+            linear-gradient(145deg, #070b14 0%, #0d1526 50%, #050811 100%);
         color: #f1f5f9;
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     }
     #MainMenu, footer, header {visibility: hidden;}
+
     [data-testid="stSidebar"] {
-        background: rgba(12, 19, 34, 0.72) !important;
+        background: rgba(10, 17, 30, 0.68) !important;
+        backdrop-filter: blur(22px);
+        -webkit-backdrop-filter: blur(22px);
+        border-right: 1px solid rgba(255, 255, 255, 0.09);
+    }
+
+    .glass-hero {
+        background: linear-gradient(135deg, rgba(255,255,255,0.10), rgba(255,255,255,0.03));
         backdrop-filter: blur(20px);
         -webkit-backdrop-filter: blur(20px);
-        border-right: 1px solid rgba(255, 255, 255, 0.08);
-    }
-    .glass-hero {
-        background: linear-gradient(135deg, rgba(255,255,255,0.08), rgba(255,255,255,0.02));
-        backdrop-filter: blur(18px);
-        -webkit-backdrop-filter: blur(18px);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 22px;
-        padding: 24px 28px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 24px;
+        padding: 26px 30px;
         margin-bottom: 22px;
-        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+        box-shadow: 0 16px 45px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255,255,255,0.18);
     }
     .glass-title {
-        font-size: 2rem;
+        font-size: 2.1rem;
         font-weight: 700;
-        background: linear-gradient(90deg, #e2e8f0, #38bdf8, #34d399);
+        background: linear-gradient(90deg, #f8fafc, #38bdf8, #34d399);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
         margin: 0 0 6px 0;
     }
     .glass-sub {
         color: #94a3b8;
-        font-size: 0.95rem;
+        font-size: 0.96rem;
         margin: 0;
     }
+
     .metric-card {
-        background: rgba(255, 255, 255, 0.05);
-        backdrop-filter: blur(14px);
-        border: 1px solid rgba(255, 255, 255, 0.09);
-        border-radius: 18px;
+        background: rgba(255, 255, 255, 0.055);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        border-radius: 20px;
         padding: 18px 20px;
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255,255,255,0.12);
         transition: transform 0.2s ease, border-color 0.2s ease;
     }
     .metric-card:hover {
@@ -71,57 +78,50 @@ st.markdown("""
         border-color: rgba(56, 189, 248, 0.45);
     }
     .metric-label {
-        font-size: 0.78rem;
+        font-size: 0.75rem;
         text-transform: uppercase;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.09em;
         color: #94a3b8;
         margin-bottom: 6px;
     }
     .metric-val {
-        font-size: 1.55rem;
+        font-size: 1.5rem;
         font-weight: 700;
         color: #f8fafc;
         line-height: 1.2;
     }
-    .metric-delta-pos {
-        font-size: 0.85rem;
-        color: #34d399;
-        font-weight: 600;
-        margin-top: 4px;
-    }
-    .metric-delta-neg {
-        font-size: 0.85rem;
-        color: #fb7185;
-        font-weight: 600;
-        margin-top: 4px;
-    }
+    .delta-pos { font-size: 0.85rem; color: #34d399; font-weight: 600; margin-top: 5px; }
+    .delta-neg { font-size: 0.85rem; color: #fb7185; font-weight: 600; margin-top: 5px; }
+    .delta-neu { font-size: 0.85rem; color: #38bdf8; font-weight: 600; margin-top: 5px; }
+
     .stButton > button {
-        background: linear-gradient(135deg, #0ea5e9, #10b981);
-        color: white;
-        border: none;
+        background: linear-gradient(135deg, rgba(14,165,233,0.92), rgba(16,185,129,0.92));
+        color: #ffffff;
+        border: 1px solid rgba(255,255,255,0.22);
         border-radius: 14px;
-        padding: 0.6rem 1.4rem;
+        padding: 0.65rem 1.4rem;
         font-weight: 600;
-        box-shadow: 0 6px 20px rgba(14, 165, 233, 0.35);
+        box-shadow: 0 8px 24px rgba(14, 165, 233, 0.30);
         transition: all 0.2s ease;
         width: 100%;
     }
     .stButton > button:hover {
         transform: translateY(-1px);
-        box-shadow: 0 8px 26px rgba(16, 185, 129, 0.45);
+        box-shadow: 0 10px 28px rgba(16, 185, 129, 0.42);
     }
+
     .stTabs [data-baseweb="tab-list"] {
         gap: 10px;
-        background: rgba(255, 255, 255, 0.03);
+        background: rgba(255, 255, 255, 0.04);
         padding: 6px;
-        border-radius: 14px;
-        border: 1px solid rgba(255, 255, 255, 0.07);
+        border-radius: 16px;
+        border: 1px solid rgba(255, 255, 255, 0.09);
     }
     .stTabs [data-baseweb="tab"] {
-        border-radius: 10px;
+        border-radius: 12px;
         color: #94a3b8;
         font-weight: 500;
-        padding: 8px 16px;
+        padding: 8px 18px;
     }
     .stTabs [aria-selected="true"] {
         background: rgba(56, 189, 248, 0.18) !important;
@@ -144,7 +144,7 @@ def search_stocks(query: str):
             sym = q.get("symbol", "")
             name = q.get("shortname") or q.get("longname") or sym
             exch = q.get("exchange", "")
-            if sym:
+            if sym and (sym.endswith(".NS") or sym.endswith(".BO") or "NSI" in exch or "BSE" in exch):
                 items.append((f"{name} ({sym}) • {exch}", sym))
         return items
     except Exception:
@@ -181,46 +181,74 @@ def compute_rsi(series: pd.Series, window: int = 14) -> pd.Series:
     rs = gain / loss.replace(0, np.nan)
     return 100 - (100 / (1 + rs))
 
-def run_lstm_forecast(close_values: np.ndarray, lookback: int, forecast_days: int, epochs: int):
-    scaler = MinMaxScaler(feature_range=(0, 1))
-    scaled = scaler.fit_transform(close_values.reshape(-1, 1))
+def forecast_next_month(df: pd.DataFrame, horizon_days: int):
+    """
+    Lightweight, realistic iterative forecast using Ridge Regression on lag returns
+    + dampened mean-reversion/drift blended with historical daily volatility bands.
+    """
+    close = df["Close"].dropna().copy()
+    returns = close.pct_change().dropna()
+    daily_vol = float(returns.tail(126).std())
+    mean_drift = float(returns.tail(252).mean())
 
-    X, y = [], []
-    for i in range(lookback, len(scaled)):
-        X.append(scaled[i - lookback:i, 0])
-        y.append(scaled[i, 0])
-    X, y = np.array(X), np.array(y)
-    X = np.reshape(X, (X.shape[0], X.shape[1], 1))
+    # Build supervised lag-return dataset (10-day return window)
+    lags = 10
+    feat_df = pd.DataFrame({"ret": returns})
+    for i in range(1, lags + 1):
+        feat_df[f"lag_{i}"] = feat_df["ret"].shift(i)
+    feat_df["ma_5"] = feat_df["ret"].rolling(5).mean().shift(1)
+    feat_df["ma_20"] = feat_df["ret"].rolling(20).mean().shift(1)
+    feat_df = feat_df.dropna()
 
-    model = Sequential([
-        LSTM(64, return_sequences=True, input_shape=(lookback, 1)),
-        Dropout(0.2),
-        LSTM(32, return_sequences=False),
-        Dropout(0.2),
-        Dense(16, activation="relu"),
-        Dense(1)
-    ])
-    model.compile(optimizer="adam", loss="mse")
-    model.fit(X, y, epochs=epochs, batch_size=32, verbose=0)
+    X = feat_df.drop(columns=["ret"]).values
+    y = feat_df["ret"].values
 
-    seq = scaled[-lookback:].flatten().tolist()
-    preds_scaled = []
-    for _ in range(forecast_days):
-        x_in = np.array(seq[-lookback:]).reshape(1, lookback, 1)
-        next_val = float(model.predict(x_in, verbose=0)[0][0])
-        preds_scaled.append(next_val)
-        seq.append(next_val)
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
 
-    preds = scaler.inverse_transform(np.array(preds_scaled).reshape(-1, 1)).flatten()
-    return preds
+    model = Ridge(alpha=25.0)
+    model.fit(X_scaled, y)
+
+    # Iterative forward simulation
+    recent_rets = list(returns.tail(25).values)
+    last_price = float(close.iloc[-1])
+    preds = []
+    cur_price = last_price
+
+    for day in range(1, horizon_days + 1):
+        lag_vals = [recent_rets[-i] for i in range(1, lags + 1)]
+        ma5 = float(np.mean(recent_rets[-5:]))
+        ma20 = float(np.mean(recent_rets[-20:]))
+        x_in = np.array(lag_vals + [ma5, ma20]).reshape(1, -1)
+        x_in_scaled = scaler.transform(x_in)
+
+        pred_ret = float(model.predict(x_in_scaled)[0])
+        # Dampen extreme predictions toward historical drift as horizon increases
+        blend = min(day / (horizon_days * 1.4), 0.75)
+        adj_ret = (1 - blend) * pred_ret + blend * mean_drift
+        # Clip daily move to realistic bounds (~2.5 sigma)
+        adj_ret = float(np.clip(adj_ret, -2.5 * daily_vol, 2.5 * daily_vol))
+
+        cur_price = cur_price * (1 + adj_ret)
+        preds.append(cur_price)
+        recent_rets.append(adj_ret)
+
+    preds = np.array(preds)
+    steps = np.sqrt(np.arange(1, horizon_days + 1))
+    upper_1s = preds * (1 + daily_vol * steps)
+    lower_1s = preds * (1 - daily_vol * steps)
+    upper_2s = preds * (1 + 1.96 * daily_vol * steps)
+    lower_2s = preds * (1 - 1.96 * daily_vol * steps)
+
+    return preds, lower_1s, upper_1s, lower_2s, upper_2s, daily_vol
 
 # --------------------------------------------------
 # HERO HEADER
 # --------------------------------------------------
 st.markdown("""
 <div class="glass-hero">
-    <div class="glass-title">AuraStock AI Forecast</div>
-    <p class="glass-sub">Refined NSE &amp; BSE equity analyzer with interactive LSTM forecasting, technical overlays, and volatility bands.</p>
+    <div class="glass-title">AuraStock • NSE &amp; BSE Predictor</div>
+    <p class="glass-sub">Liquid Glass Indian equity dashboard with approximate 1-month forecasting, confidence cones, and live technical overlays.</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -228,7 +256,7 @@ st.markdown("""
 # SIDEBAR CONTROLS
 # --------------------------------------------------
 with st.sidebar:
-    st.markdown("### 🎛️ Control Center")
+    st.markdown("### 🎛️ App Controls")
     exchange_pref = st.radio(
         "Exchange Preference",
         ["Auto", "NSE (.NS)", "BSE (.BO)"],
@@ -236,34 +264,33 @@ with st.sidebar:
         help="Auto tries NSE first and falls back to BSE. Numeric codes automatically use BSE."
     )
     history_period = st.select_slider(
-        "Historical Data Window",
-        options=["6mo", "1y", "2y", "5y"],
+        "Historical Window",
+        options=["1y", "2y", "5y"],
         value="2y"
     )
-    forecast_days = st.slider("Forecast Horizon (Trading Days)", 5, 30, 14)
-
+    forecast_days = st.slider(
+        "Forecast Horizon (Trading Days)",
+        min_value=5,
+        max_value=22,
+        value=22,
+        help="22 trading days ≈ 1 calendar month."
+    )
     st.markdown("---")
-    st.markdown("### 📈 Chart Overlays")
-    show_sma20 = st.toggle("SMA 20 (Short Trend)", value=True)
-    show_sma50 = st.toggle("SMA 50 (Medium Trend)", value=True)
-    show_band = st.toggle("Volatility Band (~±1σ)", value=True)
-    show_rsi = st.toggle("RSI (14) Panel", value=True)
-
-    st.markdown("---")
-    st.markdown("### 🧠 LSTM Model Tuning")
-    lookback = st.selectbox("Lookback Sequence (Days)", [30, 60, 90], index=1)
-    epochs = st.slider("Training Epochs", 5, 25, 10)
-    st.caption("Higher epochs take a few extra seconds on Streamlit Cloud.")
+    st.markdown("### 📊 Chart Overlays")
+    show_sma20 = st.toggle("SMA 20", value=True)
+    show_sma50 = st.toggle("SMA 50", value=True)
+    show_2s_band = st.toggle("Show 95% Range Band (±2σ)", value=True)
+    show_rsi = st.toggle("Show RSI (14) Panel", value=True)
 
 # --------------------------------------------------
-# SEARCH & EXECUTION
+# SEARCH BAR
 # --------------------------------------------------
-c1, c2 = st.columns([3, 1.2])
+c1, c2 = st.columns([3, 1.3])
 with c1:
     selected_sym = st_searchbox(
         search_stocks,
-        key="stock_search",
-        placeholder="Search Indian stocks (e.g. RELIANCE, TCS, HDFCBANK, 500325)...",
+        key="india_stock_search",
+        placeholder="Search NSE/BSE stock (e.g. RELIANCE, TCS, INFY, HDFCBANK)...",
         default=None,
     )
 with c2:
@@ -272,174 +299,176 @@ with c2:
 raw_input = selected_sym if selected_sym else manual_sym
 target_ticker = resolve_indian_ticker(raw_input, exchange_pref)
 
-run_btn = st.button("🚀 Analyze & Generate Forecast")
+if st.button("🚀 Run 1-Month Forecast"):
+    pass  # Triggers clean rerun with current inputs
 
-if run_btn or target_ticker:
-    with st.spinner(f"Fetching market data for {target_ticker}..."):
-        df, active_ticker = load_stock_data(target_ticker, history_period, exchange_pref)
+with st.spinner(f"Loading market data for {target_ticker}..."):
+    df, active_ticker = load_stock_data(target_ticker, history_period, exchange_pref)
 
-    if df is None or df.empty or len(df) < lookback + 10:
-        st.error(f"Could not load enough data for **{target_ticker}**. Try switching exchange preference or a longer history window.")
-        st.stop()
+if df is None or df.empty or len(df) < 60:
+    st.error(f"Could not fetch sufficient data for **{target_ticker}**. Try switching exchange preference (NSE/BSE) or a longer window.")
+    st.stop()
 
-    df = df.copy()
-    df["SMA20"] = df["Close"].rolling(20).mean()
-    df["SMA50"] = df["Close"].rolling(50).mean()
-    df["RSI"] = compute_rsi(df["Close"], 14)
+df = df.copy()
+df["SMA20"] = df["Close"].rolling(20).mean()
+df["SMA50"] = df["Close"].rolling(50).mean()
+df["RSI"] = compute_rsi(df["Close"], 14)
 
-    last_close = float(df["Close"].iloc[-1])
-    prev_close = float(df["Close"].iloc[-2])
-    daily_chg = last_close - prev_close
-    daily_pct = (daily_chg / prev_close) * 100
-    daily_vol = float(df["Close"].pct_change().std())
+last_close = float(df["Close"].iloc[-1])
+prev_close = float(df["Close"].iloc[-2])
+daily_chg = last_close - prev_close
+daily_pct = (daily_chg / prev_close) * 100
 
-    with st.spinner("Training LSTM neural network & computing forecast..."):
-        preds = run_lstm_forecast(df["Close"].values, lookback, forecast_days, epochs)
+preds, l1, u1, l2, u2, daily_vol = forecast_next_month(df, forecast_days)
+future_dates = pd.bdate_range(start=df.index[-1] + timedelta(days=1), periods=forecast_days)
 
-    future_dates = pd.bdate_range(start=df.index[-1] + timedelta(days=1), periods=forecast_days)
-    final_pred = float(preds[-1])
-    pred_chg = final_pred - last_close
-    pred_pct = (pred_chg / last_close) * 100
+final_pred = float(preds[-1])
+pred_chg = final_pred - last_close
+pred_pct = (pred_chg / last_close) * 100
+latest_rsi = float(df["RSI"].iloc[-1])
+rsi_state = "Overbought" if latest_rsi > 70 else ("Oversold" if latest_rsi < 30 else "Neutral")
 
-    horizon_steps = np.sqrt(np.arange(1, forecast_days + 1))
-    upper_band = preds * (1 + daily_vol * horizon_steps)
-    lower_band = preds * (1 - daily_vol * horizon_steps)
+# --------------------------------------------------
+# METRIC PILLS
+# --------------------------------------------------
+m1, m2, m3, m4 = st.columns(4)
+d_cls = "delta-pos" if daily_chg >= 0 else "delta-neg"
+p_cls = "delta-pos" if pred_chg >= 0 else "delta-neg"
 
-    m1, m2, m3, m4 = st.columns(4)
-    delta_cls = "metric-delta-pos" if daily_chg >= 0 else "metric-delta-neg"
-    p_cls = "metric-delta-pos" if pred_chg >= 0 else "metric-delta-neg"
+with m1:
+    st.markdown(f"""
+    <div class="metric-card">
+        <div class="metric-label">{active_ticker} • Last Close</div>
+        <div class="metric-val">₹{last_close:,.2f}</div>
+        <div class="{d_cls}">{'▲' if daily_chg >= 0 else '▼'} ₹{abs(daily_chg):,.2f} ({daily_pct:+.2f}%)</div>
+    </div>
+    """, unsafe_allow_html=True)
 
-    with m1:
-        st.markdown(f"""
-        <div class="metric-card">
-            <div class="metric-label">{active_ticker} • Last Close</div>
-            <div class="metric-val">₹{last_close:,.2f}</div>
-            <div class="{delta_cls}">{'▲' if daily_chg >= 0 else '▼'} {abs(daily_chg):,.2f} ({daily_pct:+.2f}%)</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with m2:
-        st.markdown(f"""
-        <div class="metric-card">
-            <div class="metric-label">{forecast_days}-Day AI Target</div>
-            <div class="metric-val">₹{final_pred:,.2f}</div>
-            <div class="{p_cls}">{'▲' if pred_chg >= 0 else '▼'} {abs(pred_chg):,.2f} ({pred_pct:+.2f}%)</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with m3:
-        hi_52 = float(df["High"].tail(252).max())
-        lo_52 = float(df["Low"].tail(252).min())
-        st.markdown(f"""
-        <div class="metric-card">
-            <div class="metric-label">Range (Shown)</div>
-            <div class="metric-val">₹{hi_52:,.0f}</div>
-            <div class="metric-delta-pos" style="color:#94a3b8;">Low: ₹{lo_52:,.0f}</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with m4:
-        latest_rsi = float(df["RSI"].iloc[-1])
-        rsi_state = "Overbought" if latest_rsi > 70 else ("Oversold" if latest_rsi < 30 else "Neutral")
-        st.markdown(f"""
-        <div class="metric-card">
-            <div class="metric-label">RSI (14) Momentum</div>
-            <div class="metric-val">{latest_rsi:.1f}</div>
-            <div class="metric-delta-pos" style="color:#38bdf8;">{rsi_state}</div>
-        </div>
-        """, unsafe_allow_html=True)
+with m2:
+    st.markdown(f"""
+    <div class="metric-card">
+        <div class="metric-label">{forecast_days}d Approx. Target</div>
+        <div class="metric-val">₹{final_pred:,.2f}</div>
+        <div class="{p_cls}">{'▲' if pred_chg >= 0 else '▼'} ₹{abs(pred_chg):,.2f} ({pred_pct:+.2f}%)</div>
+    </div>
+    """, unsafe_allow_html=True)
 
-    st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
+with m3:
+    st.markdown(f"""
+    <div class="metric-card">
+        <div class="metric-label">Probable End Range (±1σ)</div>
+        <div class="metric-val" style="font-size:1.25rem;">₹{l1[-1]:,.0f} – ₹{u1[-1]:,.0f}</div>
+        <div class="delta-neu">Daily Vol: {daily_vol*100:.2f}%</div>
+    </div>
+    """, unsafe_allow_html=True)
 
-    tab_chart, tab_table, tab_info = st.tabs(["📊 Forecast Chart", "📋 Forecast Table & Export", "ℹ️ Model Notes"])
+with m4:
+    st.markdown(f"""
+    <div class="metric-card">
+        <div class="metric-label">RSI (14) Momentum</div>
+        <div class="metric-val">{latest_rsi:.1f}</div>
+        <div class="delta-neu">{rsi_state}</div>
+    </div>
+    """, unsafe_allow_html=True)
 
-    with tab_chart:
-        rows = 2 if show_rsi else 1
-        row_heights = [0.72, 0.28] if show_rsi else [1.0]
-        fig = make_subplots(
-            rows=rows, cols=1, shared_xaxes=True,
-            vertical_spacing=0.06, row_heights=row_heights
-        )
+st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
+
+# --------------------------------------------------
+# TABS
+# --------------------------------------------------
+tab_chart, tab_table, tab_info = st.tabs(["📊 Interactive Forecast", "📋 Daily Estimates & CSV", "ℹ️ Methodology & Caveats"])
+
+with tab_chart:
+    plot_df = df.tail(180)  # Show ~9 months clearly alongside forecast
+    rows = 2 if show_rsi else 1
+    row_heights = [0.72, 0.28] if show_rsi else [1.0]
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=row_heights)
+
+    fig.add_trace(go.Scatter(
+        x=plot_df.index, y=plot_df["Close"],
+        name="Historical Close", line=dict(color="#38bdf8", width=2.4)
+    ), row=1, col=1)
+
+    if show_sma20:
         fig.add_trace(go.Scatter(
-            x=df.index, y=df["Close"],
-            name="Historical Close",
-            line=dict(color="#38bdf8", width=2.4)
+            x=plot_df.index, y=plot_df["SMA20"],
+            name="SMA 20", line=dict(color="#fbbf24", width=1.4, dash="dot")
         ), row=1, col=1)
 
-        if show_sma20:
-            fig.add_trace(go.Scatter(
-                x=df.index, y=df["SMA20"], name="SMA 20",
-                line=dict(color="#fbbf24", width=1.4, dash="dot")
-            ), row=1, col=1)
-
-        if show_sma50:
-            fig.add_trace(go.Scatter(
-                x=df.index, y=df["SMA50"], name="SMA 50",
-                line=dict(color="#a78bfa", width=1.4, dash="dash")
-            ), row=1, col=1)
-
-        connect_x = [df.index[-1]] + list(future_dates)
-        connect_y = [last_close] + list(preds)
+    if show_sma50:
         fig.add_trace(go.Scatter(
-            x=connect_x, y=connect_y,
-            name=f"{forecast_days}d LSTM Forecast",
-            line=dict(color="#34d399", width=2.8)
+            x=plot_df.index, y=plot_df["SMA50"],
+            name="SMA 50", line=dict(color="#a78bfa", width=1.4, dash="dash")
         ), row=1, col=1)
 
-        if show_band:
-            fig.add_trace(go.Scatter(
-                x=list(future_dates) + list(future_dates[::-1]),
-                y=list(upper_band) + list(lower_band[::-1]),
-                fill="toself",
-                fillcolor="rgba(52, 211, 153, 0.14)",
-                line=dict(color="rgba(255,255,255,0)"),
-                name="Volatility Band (~±1σ)",
-                hoverinfo="skip"
-            ), row=1, col=1)
+    connect_x = [plot_df.index[-1]] + list(future_dates)
+    connect_y = [last_close] + list(preds)
+    fig.add_trace(go.Scatter(
+        x=connect_x, y=connect_y,
+        name="Approx. Forecast", line=dict(color="#34d399", width=2.8)
+    ), row=1, col=1)
 
-        if show_rsi:
-            fig.add_trace(go.Scatter(
-                x=df.index, y=df["RSI"], name="RSI (14)",
-                line=dict(color="#c084fc", width=1.8)
-            ), row=2, col=1)
-            fig.add_hline(y=70, line_dash="dot", line_color="rgba(251,113,133,0.5)", row=2, col=1)
-            fig.add_hline(y=30, line_dash="dot", line_color="rgba(52,211,153,0.5)", row=2, col=1)
+    if show_2s_band:
+        fig.add_trace(go.Scatter(
+            x=list(future_dates) + list(future_dates[::-1]),
+            y=list(u2) + list(l2[::-1]),
+            fill="toself", fillcolor="rgba(56, 189, 248, 0.09)",
+            line=dict(color="rgba(0,0,0,0)"), name="95% Range (±2σ)", hoverinfo="skip"
+        ), row=1, col=1)
 
-        fig.update_layout(
-            template="plotly_dark",
-            paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="rgba(15, 23, 42, 0.35)",
-            height=580 if show_rsi else 460,
-            margin=dict(l=10, r=10, t=20, b=10),
-            hovermode="x unified",
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
-        )
-        fig.update_xaxes(showgrid=True, gridcolor="rgba(255,255,255,0.06)")
-        fig.update_yaxes(showgrid=True, gridcolor="rgba(255,255,255,0.06)")
-        st.plotly_chart(fig, use_container_width=True)
+    fig.add_trace(go.Scatter(
+        x=list(future_dates) + list(future_dates[::-1]),
+        y=list(u1) + list(l1[::-1]),
+        fill="toself", fillcolor="rgba(52, 211, 153, 0.17)",
+        line=dict(color="rgba(0,0,0,0)"), name="Likely Range (±1σ)", hoverinfo="skip"
+    ), row=1, col=1)
 
-    with tab_table:
-        forecast_df = pd.DataFrame({
-            "Trading Date": future_dates.strftime("%Y-%m-%d"),
-            "Predicted Close (₹)": np.round(preds, 2),
-            "Lower Band (~1σ)": np.round(lower_band, 2),
-            "Upper Band (~1σ)": np.round(upper_band, 2),
-            "Est. Change vs Today (%)": np.round(((preds - last_close) / last_close) * 100, 2)
-        })
-        st.dataframe(forecast_df, use_container_width=True, hide_index=True)
-        csv = forecast_df.to_csv(index=False).encode("utf-8")
-        st.download_button(
-            "⬇️ Download Forecast CSV",
-            data=csv,
-            file_name=f"{active_ticker}_{forecast_days}d_forecast.csv",
-            mime="text/csv"
-        )
+    if show_rsi:
+        fig.add_trace(go.Scatter(
+            x=plot_df.index, y=plot_df["RSI"],
+            name="RSI (14)", line=dict(color="#c084fc", width=1.8)
+        ), row=2, col=1)
+        fig.add_hline(y=70, line_dash="dot", line_color="rgba(251,113,133,0.5)", row=2, col=1)
+        fig.add_hline(y=30, line_dash="dot", line_color="rgba(52,211,153,0.5)", row=2, col=1)
 
-    with tab_info:
-        st.info(
-            "**How it works:** This app trains a 2-layer LSTM neural network on the fly using historical closing prices "
-            f"({history_period}, {lookback}-day lookback, {epochs} epochs) and feeds each prediction back in iteratively "
-            f"for {forecast_days} business days."
-        )
-        st.warning(
-            "**Limitations & Disclaimer:** Iterative multi-day forecasts compound prediction errors the further out they go, "
-            "and historical price patterns do not account for earnings surprises, news, or macro events. "
-            "For educational and informational use only—not SEBI-registered investment advice."
-        )
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(15, 23, 42, 0.32)",
+        height=580 if show_rsi else 460,
+        margin=dict(l=10, r=10, t=20, b=10),
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+    )
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(255,255,255,0.06)")
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(255,255,255,0.06)")
+    st.plotly_chart(fig, use_container_width=True)
+
+with tab_table:
+    out_df = pd.DataFrame({
+        "Date": future_dates.strftime("%Y-%m-%d"),
+        "Est. Close (₹)": np.round(preds, 2),
+        "Low (±1σ) (₹)": np.round(l1, 2),
+        "High (±1σ) (₹)": np.round(u1, 2),
+        "Est. Change (%)": np.round(((preds - last_close) / last_close) * 100, 2)
+    })
+    st.dataframe(out_df, use_container_width=True, hide_index=True)
+    st.download_button(
+        "⬇️ Download 1-Month Forecast (CSV)",
+        data=out_df.to_csv(index=False).encode("utf-8"),
+        file_name=f"{active_ticker}_1m_forecast.csv",
+        mime="text/csv"
+    )
+
+with tab_info:
+    st.info(
+        "**How estimates are generated:** The model uses Ridge Regression trained on recent historical daily returns, "
+        "moving-average momentum, and expanding volatility cones (±1σ likely range, ±2σ wide range). "
+        "Short-term momentum is gradually dampened toward the stock's historical drift over the 1-month window."
+    )
+    st.warning(
+        "**Data & Investment Disclaimer:** Market data is pulled via `yfinance` for personal/educational exploration "
+        "(it is not a guaranteed real-time exchange feed and Yahoo Finance terms limit commercial use). "
+        "Stock forecasts are statistical approximations—they cannot predict earnings surprises, news, or market shocks. "
+        "Not SEBI-registered investment advice."
+    )
