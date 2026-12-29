@@ -1,7 +1,8 @@
 streamlit
-streamlit-searchbox
 yfinance
+streamlit-searchbox
 pandas
 numpy
 scikit-learn
 tensorflow-cpu
+plotly
